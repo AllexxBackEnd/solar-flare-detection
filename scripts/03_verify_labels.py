@@ -74,12 +74,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--images", type=Path, default=REPORTS / "images.csv",
-        help="images.csv produced by 02_eda.py",
+        help="images.csv produced by 02_explore_dataset.py",
     )
     args = parser.parse_args()
 
     if not args.images.exists():
-        raise SystemExit(f"{args.images} not found — run scripts/02_eda.py first.")
+        raise SystemExit(f"{args.images} not found — run scripts/02_explore_dataset.py first.")
 
     images = pd.read_csv(args.images, parse_dates=["timestamp"]).dropna(subset=["timestamp"])
     flares = fetch_flares(images["timestamp"].min(), images["timestamp"].max())

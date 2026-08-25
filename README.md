@@ -1,5 +1,7 @@
 # Solar flare detection on full-disk H-alpha images
 
+*[Русская версия](README.ru.md)*
+
 Object detection on full-disk solar images. Fine-tunes a YOLO11 detector to
 localise flare-like brightenings, then validates the result against NASA's
 official flare catalogue.
@@ -23,7 +25,7 @@ What the inspection found:
 
 The last two rows are the important ones. A count of 8–14 boxes per frame is
 consistent with **active regions / plage**, not with flares in progress.
-`scripts/03_check_labels_hek.py` settles this empirically by querying NASA's
+`scripts/03_verify_labels.py` settles this empirically by querying NASA's
 Heliophysics Events Knowledgebase for the exact observation times and comparing
 counts. Run it before you train anything.
 
@@ -62,13 +64,13 @@ Fork it into your own workspace:
 
 ```bash
 cp .env.example .env
-uv run python scripts/01_download.py
+uv run python scripts/01_download_dataset.py
 ```
 
 ### 2. Look at the data before modelling it
 
 ```bash
-uv run python scripts/02_eda.py
+uv run python scripts/02_explore_dataset.py
 ```
 
 Box counts, box sizes, temporal coverage, near-duplicate frames. Writes plots
@@ -77,7 +79,7 @@ and `reports/images.csv`.
 ### 3. Verify the labels are what they claim to be
 
 ```bash
-uv run python scripts/03_check_labels_hek.py
+uv run python scripts/03_verify_labels.py
 ```
 
 Queries HEK and correlates catalogued flares against drawn boxes. This is the
@@ -86,7 +88,7 @@ step that decides what the project actually is.
 ### 4. Build a leak-free split
 
 ```bash
-uv run python scripts/04_split.py
+uv run python scripts/04_split_by_time.py
 ```
 
 Chronological, not random. An active region stays visible for ~13 days as the
@@ -97,7 +99,7 @@ buffer around each boundary.
 ### 5. Train
 
 ```bash
-uv run python scripts/05_train.py --model yolo11n.pt --epochs 60 --imgsz 640
+uv run python scripts/05_train_model.py --model yolo11n.pt --epochs 60 --imgsz 640
 ```
 
 Fine-tunes from COCO-pretrained weights. Augmentation is domain-tuned: free
@@ -107,7 +109,7 @@ jitter (colour is calibrated signal), no mosaic (it invents impossible Suns).
 ### 6. Measure, once
 
 ```bash
-uv run python scripts/06_evaluate.py --weights runs/baseline/weights/best.pt
+uv run python scripts/06_evaluate_on_test.py --weights runs/baseline/weights/best.pt
 ```
 
 Only after you have stopped iterating. Report recall alongside mAP — a missed
@@ -116,7 +118,7 @@ flare costs more than a false alarm.
 ### 7. Predict
 
 ```bash
-uv run python scripts/07_predict.py path/to/image.png
+uv run python scripts/07_detect_flares.py path/to/image.png
 ```
 
 ## Measured training speed (Apple M4, 10-core GPU, MPS)
@@ -135,19 +137,19 @@ laptop.
 
 Notes on Apple silicon: Ultralytics has no working mixed-precision path on MPS,
 so `amp` is disabled and `workers=0` (the MPS dataloader deadlocks otherwise) —
-both handled in `05_train.py`. A fanless MacBook Air throttles under sustained
+both handled in `05_train_model.py`. A fanless MacBook Air throttles under sustained
 load, so expect the longer end of these ranges.
 
 ## Layout
 
 ```
-scripts/01_download.py          Roboflow -> data/raw/
-scripts/02_eda.py               dataset statistics -> reports/
-scripts/03_check_labels_hek.py  labels vs NASA HEK flare catalogue
-scripts/04_split.py             chronological leak-free split -> data/processed/
-scripts/05_train.py             YOLO11 fine-tuning -> runs/
-scripts/06_evaluate.py          final held-out test measurement
-scripts/07_predict.py           inference on new images
+scripts/01_download_dataset.py   Roboflow -> data/raw/
+scripts/02_explore_dataset.py    dataset statistics -> reports/
+scripts/03_verify_labels.py      labels vs NASA HEK flare catalogue
+scripts/04_split_by_time.py      chronological leak-free split -> data/processed/
+scripts/05_train_model.py        YOLO11 fine-tuning -> runs/
+scripts/06_evaluate_on_test.py   final held-out test measurement
+scripts/07_detect_flares.py      inference on new images
 ```
 
 ## Citation

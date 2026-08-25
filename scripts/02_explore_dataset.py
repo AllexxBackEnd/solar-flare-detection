@@ -105,7 +105,7 @@ def report(df: pd.DataFrame) -> None:
               f"({near_dupes / len(dated):.1%})")
         if near_dupes:
             print("  -> these are near-duplicates. A random train/val split leaks them")
-            print("     across sides and inflates mAP. Use 04_split.py instead.")
+            print("     across sides and inflates mAP. Use 04_split_by_time.py instead.")
 
         fig, ax = plt.subplots(figsize=(11, 3.5))
         ax.plot(dated["timestamp"], dated["n_boxes"], ".", ms=3)

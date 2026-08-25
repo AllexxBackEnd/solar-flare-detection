@@ -74,7 +74,7 @@ def main() -> None:
     metrics = model.val(split="val", device=device, imgsz=args.imgsz)
     print(f"\nval mAP50    = {metrics.box.map50:.4f}")
     print(f"val mAP50-95 = {metrics.box.map:.4f}")
-    print("\nRun scripts/06_evaluate.py only when you are done iterating.")
+    print("\nRun scripts/06_evaluate_on_test.py only when you are done iterating.")
 
 
 if __name__ == "__main__":
