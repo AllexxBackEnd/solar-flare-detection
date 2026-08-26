@@ -1,12 +1,14 @@
-"""Fine-tune a YOLO detector on the prepared split.
+"""Fine-tune a YOLO11 classifier to tell flare frames from quiet ones.
 
-The weights start from COCO pretraining — we are not training from scratch, only
-adapting an existing feature extractor. That is why ~1k images is enough.
+The weights start from ImageNet pretraining — we are not training from scratch,
+only adapting an existing feature extractor.
 
 Augmentation is tuned for this domain:
   * full rotation and flips are safe — the Sun has no canonical orientation;
-  * hue/saturation jitter is off — colour here is calibrated signal, not noise;
-  * mosaic is off — it stitches four frames and invents Suns that cannot exist.
+  * colour jitter is off — brightness here is calibrated signal, not noise;
+  * random erasing is off — it can delete the flare and keep the "flare" label;
+  * auto_augment is off — it bundles colour and posterise ops that corrupt the
+    physical meaning of pixel intensity.
 """
 
 from __future__ import annotations
@@ -33,11 +35,14 @@ def pick_device(requested: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=ROOT / "data" / "processed" / "data.yaml")
-    parser.add_argument("--model", default="yolo11s.pt", help="yolo11n/s/m .pt starting weights")
-    parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--imgsz", type=int, default=640, help="use 1024 for small flares")
-    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--data", type=Path, default=ROOT / "data" / "processed")
+    parser.add_argument("--model", default="yolo11n-cls.pt", help="yolo11n/s/m -cls weights")
+    parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument(
+        "--imgsz", type=int, default=448,
+        help="a flare covers ~1% of the disk, so resolution matters more than usual",
+    )
+    parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--name", default="baseline")
     args = parser.parse_args()
@@ -54,7 +59,7 @@ def main() -> None:
         device=device,
         project=str(ROOT / "runs"),
         name=args.name,
-        patience=25,
+        patience=15,
         # Apple GPUs have no usable mixed-precision path in Ultralytics yet.
         amp=device != "mps",
         workers=4 if device != "mps" else 0,
@@ -64,17 +69,15 @@ def main() -> None:
         flipud=0.5,
         hsv_h=0.0,
         hsv_s=0.0,
-        hsv_v=0.2,
-        mosaic=0.0,
-        scale=0.2,
-        translate=0.1,
+        hsv_v=0.0,
+        erasing=0.0,
+        auto_augment=None,
+        scale=0.1,
+        translate=0.05,
     )
 
-    # Without an explicit device this silently falls back to CPU and is ~5x slower.
-    metrics = model.val(split="val", device=device, imgsz=args.imgsz)
-    print(f"\nval mAP50    = {metrics.box.map50:.4f}")
-    print(f"val mAP50-95 = {metrics.box.map:.4f}")
-    print("\nRun scripts/06_evaluate_on_test.py only when you are done iterating.")
+    print("\nNow run scripts/05_evaluate_on_test.py — top-1 accuracy is not the metric")
+    print("that matters here, TSS is.")
 
 
 if __name__ == "__main__":

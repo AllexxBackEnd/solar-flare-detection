@@ -1,45 +1,50 @@
-# Solar flare detection on full-disk H-alpha images
+# Solar flare classification from SDO/AIA 131 Å images
 
 *[Русская версия](README.ru.md)*
 
-Object detection on full-disk solar images. Fine-tunes a YOLO11 detector to
-localise flare-like brightenings, then validates the result against NASA's
-official flare catalogue.
+Binary classification of full-disk solar images: **is a flare in progress right
+now?** Images come from SDO/AIA via Helioviewer, labels come from NASA's HEK
+flare catalogue. No API key, no account, no hand annotation.
 
-## Read this first: the dataset has a problem
+## Why 131 Å, and why classification
 
-Source: [`airglow/solar-flare-m38z2`](https://universe.roboflow.com/airglow/solar-flare-m38z2)
-(CC BY 4.0, 1159 images, 1 class, object detection).
+**Why classification.** Localising flares needs bounding boxes, and no public
+dataset has them — the field frames this as either flare *prediction* from
+active-region cutouts or as event *catalogues* of coordinates without images.
+Reducing the task to flare/no-flare makes the label derivable from a timestamp
+alone, which removes the entire annotation problem.
 
-What the inspection found:
+**Why 131 Å.** This is the Fe XXI line, ~10 MK plasma. The quiet Sun is nearly
+black there and a flare is an unmistakable compact source:
 
-| Property | Value | Consequence |
-|---|---|---|
-| Images | 1159, all in `train` | No val/test exists. You must build the split yourself. |
-| Published versions | **0** | Cannot be downloaded directly. Fork it first (step 1). |
-| Class names | a single class literally named `0` | Nobody named it. Treat all semantics as unverified. |
-| Filenames | `2024_0821_162843.png` — UTC timestamps | Lets us cross-check labels against real catalogues. |
-| Time coverage | ~Aug 2024 and earlier, 24h/day | Full 24h coverage means a ground-station *network*, most likely GONG H-alpha. |
-| Boxes per frame | frequently 8–14 | **The Sun almost never has 10 simultaneous flares.** |
-| Near-duplicate frames | pairs 3–8 minutes apart exist | A random split leaks them and inflates mAP. |
+| quiet, same day | X8.7 flare, 2024-05-14 |
+|---|---|
+| no compact bright source | blazing point with diffraction spikes |
 
-The last two rows are the important ones. A count of 8–14 boxes per frame is
-consistent with **active regions / plage**, not with flares in progress.
-`scripts/03_verify_labels.py` settles this empirically by querying NASA's
-Heliophysics Events Knowledgebase for the exact observation times and comparing
-counts. Run it before you train anything.
+That matters more than it sounds. A flare covers roughly 1% of the disk. On a
+full-disk H-alpha or 171 Å image it is a faint smudge against permanently bright
+plage — but *how many active regions are on the disk* correlates strongly with
+whether a flare is happening. A classifier will happily learn that shortcut,
+score well, and know nothing about flares. Picking a channel where the flare
+dominates the frame is what keeps the task honest.
 
-If it reports that the labels are active regions, you have two honest options:
+**Known limits, stated up front.** GOES X-ray sensors answer this question more
+accurately and more cheaply than any image model. This is a learning project,
+not an operational instrument. The more useful neighbouring questions are flare
+*prediction* (will one happen in the next N hours) and flare *class* regression
+(C / M / X from the frame at peak).
 
-1. **Re-scope**: call the project *active region detection*. Still a real,
-   useful computer-vision task, and the labels support it.
-2. **Rebuild the labels**: HEK gives flare time, GOES class and heliographic
-   coordinates. Combined with `sunpy` you can generate boxes automatically for
-   tens of thousands of frames — better labels than any hand annotation, and a
-   far stronger portfolio project.
+## Class balance — measured, not guessed
 
-What you must not do is train on these labels and call the result a flare
-detector.
+Fraction of 12-minute slots with a GOES-classified flare in progress:
+
+| Period | Flares in month | Frames with a flare | With M/X |
+|---|---|---|---|
+| May 2024 (solar maximum) | 470 | **26.6%** | 10.1% |
+| October 2019 (solar minimum) | 7 | **0.6%** | 0% |
+
+Build your dataset from **2012–2015 or 2023–2025**. Solar minimum years give a
+0.6% positive rate and a hopeless needle-in-a-haystack problem.
 
 ## Setup
 
@@ -49,23 +54,21 @@ uv sync
 
 ## Pipeline
 
-### 1. Get the data
-
-The upstream project has no published version, so Roboflow will not serve it.
-Fork it into your own workspace:
-
-1. Sign in at [roboflow.com](https://roboflow.com) (free tier is enough).
-2. Open the dataset page and press **Fork Dataset**.
-3. In your copy, **Generate** a version with **no augmentations** and no
-   preprocessing beyond `Resize`. Augmentations baked into the download would
-   scatter copies of the same frame across train and val.
-4. Copy `.env.example` to `.env` and fill in your API key and workspace slug.
-   `.env` is gitignored — never commit it.
+### 1. Build the dataset
 
 ```bash
-cp .env.example .env
-uv run python scripts/01_download_dataset.py
+uv run python scripts/01_build_dataset.py --start 2024-01-01 --end 2024-03-31
 ```
+
+Queries HEK once, lays a 30-minute grid over the range, labels each instant
+flare/quiet, then pulls one 512×512 PNG per instant from Helioviewer. Downloads
+are resumable — rerun the same command to fill gaps.
+
+Measured cost: **1.28 frames/s, ~270 KB each**. Three months at 30-minute
+cadence is ~4400 frames, about 57 minutes and 1.2 GB.
+
+`--min-class` sets what counts as a flare. `C` (default) gives a ~25/75 balance
+at solar maximum; `M` gives ~10/90 but a far more obvious visual signal.
 
 ### 2. Look at the data before modelling it
 
@@ -73,92 +76,87 @@ uv run python scripts/01_download_dataset.py
 uv run python scripts/02_explore_dataset.py
 ```
 
-Box counts, box sizes, temporal coverage, near-duplicate frames. Writes plots
-and `reports/images.csv`.
+Class balance, the majority-class accuracy you must beat, GOES class mix,
+temporal coverage, near-duplicate count.
 
-### 3. Verify the labels are what they claim to be
-
-```bash
-uv run python scripts/03_verify_labels.py
-```
-
-Queries HEK and correlates catalogued flares against drawn boxes. This is the
-step that decides what the project actually is.
-
-### 4. Build a leak-free split
+### 3. Build a leak-free split
 
 ```bash
-uv run python scripts/04_split_by_time.py
+uv run python scripts/03_split_by_time.py
 ```
 
-Chronological, not random. An active region stays visible for ~13 days as the
-Sun rotates, so the same region would otherwise appear on both sides of a random
-split. The script cuts the timeline into three blocks and discards a 14-day
-buffer around each boundary.
+Chronological, not random — frames 30 minutes apart are near-identical, and an
+active region recurs for ~13 days as the Sun rotates. Cuts the timeline into
+three blocks and discards a buffer around each boundary. `--gap-days` defaults
+to 3, which kills the near-duplicate leak; 14 fully decorrelates active regions
+but costs 28 days of data, so only use it on a range spanning many months.
 
-### 5. Train
+### 4. Train
 
 ```bash
-uv run python scripts/05_train_model.py --model yolo11n.pt --epochs 60 --imgsz 640
+uv run python scripts/04_train_model.py --epochs 60
 ```
 
-Fine-tunes from COCO-pretrained weights. Augmentation is domain-tuned: free
-rotation and flips (the Sun has no canonical orientation), no hue/saturation
-jitter (colour is calibrated signal), no mosaic (it invents impossible Suns).
+Fine-tunes `yolo11n-cls` from ImageNet weights. Augmentation is domain-tuned:
+free rotation and flips (the Sun has no canonical orientation), no colour jitter
+(brightness is calibrated signal), no random erasing (it can delete the flare
+and keep the label), no auto_augment.
 
-### 6. Measure, once
+### 5. Measure, once
 
 ```bash
-uv run python scripts/06_evaluate_on_test.py --weights runs/baseline/weights/best.pt
+uv run python scripts/05_evaluate_on_test.py
 ```
 
-Only after you have stopped iterating. Report recall alongside mAP — a missed
-flare costs more than a false alarm.
+Reports confusion matrix, precision, recall, false alarm rate, PR-AUC, HSS and
+**TSS** — plus a threshold sweep.
 
-### 7. Predict
+### 6. Classify new images
 
 ```bash
-uv run python scripts/07_detect_flares.py path/to/image.png
+uv run python scripts/06_classify_images.py path/to/image.png
 ```
 
-## Measured training speed (Apple M4, 10-core GPU, MPS)
+## Report TSS, not accuracy
 
-Benchmarked on this machine with 640px synthetic frames of the same shape:
+At a 22/78 split a model that always answers "quiet" scores **78% accuracy**.
+From an actual smoke run on this pipeline:
 
-| Model | imgsz | batch | per image | ~700 train images | 100 epochs |
-|---|---|---|---|---|---|
-| yolo11n | 640 | 16 | 0.13 s | ~1.6 min/epoch | ~2.5 h |
-| yolo11s | 640 | 16 | 0.37 s | ~4.3 min/epoch | ~7 h |
-| yolo11s | 1024 | 8 | 0.73 s | ~8.5 min/epoch | ~14 h |
+```
+accuracy    0.750     <- above the 0.722 baseline, looks fine
+TSS         0.100     <- almost no skill
+```
 
-Start with `yolo11n` at 640. Move to 1024 only if error analysis shows small
-objects being missed, and run that on a free Colab/Kaggle T4 rather than the
-laptop.
+**TSS** (True Skill Statistic) = recall − false alarm rate. It is the standard
+score in solar flare forecasting, it is insensitive to class balance, and 0
+means no skill whether the model guesses randomly or answers "quiet" every time.
+Put TSS in the README, not accuracy.
 
-Notes on Apple silicon: Ultralytics has no working mixed-precision path on MPS,
-so `amp` is disabled and `workers=0` (the MPS dataloader deadlocks otherwise) —
-both handled in `05_train_model.py`. A fanless MacBook Air throttles under sustained
-load, so expect the longer end of these ranges.
+## Measured speed (Apple M4, 10-core GPU, MPS)
+
+| Stage | Measured | Three months of data |
+|---|---|---|
+| Download | 1.28 frames/s | ~57 min, 1.2 GB |
+| Training, `yolo11n-cls` @ 448px | 0.051 s/image/epoch | ~2.4 min/epoch, ~2.4 h for 60 epochs |
+
+Dropping `--imgsz` to 320 roughly halves training time at some cost to recall on
+weak C-class flares. Ultralytics has no working mixed-precision path on MPS, so
+`amp` is off and `workers=0` — both handled in `04_train_model.py`. A fanless
+MacBook Air throttles under sustained load.
 
 ## Layout
 
 ```
-scripts/01_download_dataset.py   Roboflow -> data/raw/
-scripts/02_explore_dataset.py    dataset statistics -> reports/
-scripts/03_verify_labels.py      labels vs NASA HEK flare catalogue
-scripts/04_split_by_time.py      chronological leak-free split -> data/processed/
-scripts/05_train_model.py        YOLO11 fine-tuning -> runs/
-scripts/06_evaluate_on_test.py   final held-out test measurement
-scripts/07_detect_flares.py      inference on new images
+scripts/01_build_dataset.py      HEK labels + Helioviewer images -> data/raw/
+scripts/02_explore_dataset.py    class balance and leak checks -> reports/
+scripts/03_split_by_time.py      chronological split -> data/processed/
+scripts/04_train_model.py        yolo11n-cls fine-tuning -> runs/
+scripts/05_evaluate_on_test.py   TSS / HSS / PR-AUC on held-out test
+scripts/06_classify_images.py    inference on new images
 ```
 
-## Citation
+## Data sources
 
-```bibtex
-@misc{solar-flare-m38z2_dataset,
-  title  = {solar-flare Dataset},
-  author = {airglow},
-  url    = {https://universe.roboflow.com/airglow/solar-flare-m38z2},
-  year   = {2026}
-}
-```
+- Images: [Helioviewer](https://helioviewer.org/) — SDO/AIA, NASA
+- Labels: [Heliophysics Events Knowledgebase](https://www.lmsal.com/hek/) via
+  [sunpy](https://sunpy.org/), GOES/SWPC flare list

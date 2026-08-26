@@ -1,14 +1,12 @@
 [project]
 name = "solar-flare-detection"
 version = "0.1.0"
-description = "Detection of solar flares on full-disk H-alpha images"
+description = "Binary flare/no-flare classification of full-disk SDO/AIA 131 A images"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "ultralytics>=8.3.0",
     "torch>=2.5.0",
     "torchvision>=0.20.0",
-    "roboflow>=1.1.50",
-    "python-dotenv>=1.0.0",
     "numpy>=1.26",
     "pandas>=2.2",
     "matplotlib>=3.9",
@@ -19,6 +17,7 @@ dependencies = [
     "astropy>=6.1",
     "zeep>=4.2",
     "drms>=0.7",
+    "scikit-learn>=1.5",
 ]
 
 [dependency-groups]

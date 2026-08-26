@@ -1,4 +1,4 @@
-"""Run the trained detector on new images and save annotated results."""
+"""Run the trained classifier on new full-disk images."""
 
 from __future__ import annotations
 
@@ -16,25 +16,18 @@ def main() -> None:
     parser.add_argument(
         "--weights", type=Path, default=ROOT / "runs" / "baseline" / "weights" / "best.pt"
     )
-    parser.add_argument("--conf", type=float, default=0.25)
-    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--imgsz", type=int, default=448)
     parser.add_argument("--device", default="mps")
     args = parser.parse_args()
 
     model = YOLO(str(args.weights))
     results = model.predict(
-        source=str(args.source),
-        conf=args.conf,
-        imgsz=args.imgsz,
-        device=args.device,
-        save=True,
-        project=str(ROOT / "runs"),
-        name="predict",
-        exist_ok=True,
+        source=str(args.source), imgsz=args.imgsz, device=args.device, verbose=False
     )
 
     for r in results:
-        print(f"{Path(r.path).name}: {len(r.boxes)} detections")
+        top = int(r.probs.top1)
+        print(f"{Path(r.path).name}: {r.names[top]}  (p={float(r.probs.data[top]):.3f})")
 
 
 if __name__ == "__main__":

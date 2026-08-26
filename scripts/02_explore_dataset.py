@@ -1,4 +1,4 @@
-"""Dataset sanity check: box statistics, temporal coverage, near-duplicate frames.
+"""Dataset sanity check: class balance, temporal coverage, near-duplicate frames.
 
 Run this before training. Every number it prints is something you must be able
 to explain; anything surprising here is a bug in the data, not in the model.
@@ -7,141 +7,80 @@ to explain; anything surprising here is a bug in the data, not in the model.
 from __future__ import annotations
 
 import argparse
-import re
-from collections import Counter
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "reports"
 
-# Filenames look like 2024_0821_162843.png -> 2024-08-21 16:28:43 UTC
-STAMP_RE = re.compile(r"(\d{4})_(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})")
-
-# Frames closer together than this are near-identical views of the same Sun.
-NEAR_DUPLICATE_WINDOW = timedelta(minutes=30)
+# Frames closer together than this show near-identical Suns.
+NEAR_DUPLICATE_WINDOW = timedelta(minutes=45)
 
 
-def parse_timestamp(name: str) -> datetime | None:
-    """Extract the UTC observation time encoded in a frame filename."""
-    m = STAMP_RE.search(name)
-    if m is None:
-        return None
-    year, month, day, hour, minute, second = (int(g) for g in m.groups())
-    return datetime(year, month, day, hour, minute, second)
-
-
-def read_label(path: Path) -> list[tuple[int, float, float, float, float]]:
-    """Parse one YOLO .txt label file into (class_id, xc, yc, w, h) rows."""
-    rows: list[tuple[int, float, float, float, float]] = []
-    for line in path.read_text().strip().splitlines():
-        parts = line.split()
-        if len(parts) < 5:
-            continue
-        rows.append(
-            (int(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]))
-        )
-    return rows
-
-
-def collect(dataset_dir: Path) -> pd.DataFrame:
-    """Walk every labels/ directory under `dataset_dir` into a per-image DataFrame."""
-    label_files = sorted(dataset_dir.rglob("labels/*.txt"))
-    if not label_files:
-        raise SystemExit(f"No YOLO label files found under {dataset_dir}")
-
-    records: list[dict[str, object]] = []
-    for lf in label_files:
-        boxes = read_label(lf)
-        records.append(
-            {
-                "stem": lf.stem,
-                "split": lf.parent.parent.name,
-                "timestamp": parse_timestamp(lf.stem),
-                "n_boxes": len(boxes),
-                "classes": [b[0] for b in boxes],
-                "widths": [b[3] for b in boxes],
-                "heights": [b[4] for b in boxes],
-            }
-        )
-    return pd.DataFrame(records)
-
-
-def report(df: pd.DataFrame) -> None:
+def report(df: pd.DataFrame, images: Path) -> None:
     """Print the summary and write plots to reports/."""
     REPORTS.mkdir(exist_ok=True)
+    df = df.sort_values("timestamp").reset_index(drop=True)
 
-    print(f"\nImages:            {len(df)}")
-    print(f"Splits:            {dict(df['split'].value_counts())}")
+    counts = df["label"].value_counts()
+    n = len(df)
+    print(f"\nFrames:            {n}")
+    for label in ("flare", "quiet"):
+        c = counts.get(label, 0)
+        print(f"  {label:6s}           {c:5d}  ({c / n:.1%})")
 
-    total_boxes = int(df["n_boxes"].sum())
-    print(f"Total boxes:       {total_boxes}")
-    print(f"Boxes per image:   mean {df['n_boxes'].mean():.2f}, median "
-          f"{df['n_boxes'].median():.0f}, max {df['n_boxes'].max()}")
-    print(f"Empty images:      {(df['n_boxes'] == 0).sum()}")
+    majority = counts.max() / n
+    print(f"\nAlways-guess-the-majority accuracy: {majority:.1%}")
+    print("  -> any model scoring near this has learned nothing. Judge by TSS.")
 
-    class_counts = Counter(c for row in df["classes"] for c in row)
-    print(f"Class histogram:   {dict(class_counts)}")
+    flares = df[df["label"] == "flare"]
+    if not flares.empty:
+        by_class = flares["goes_class"].astype(str).str[0].value_counts()
+        print(f"\nGOES class of flare frames: {dict(by_class)}")
 
-    widths = np.array([w for row in df["widths"] for w in row])
-    heights = np.array([h for row in df["heights"] for h in row])
-    if widths.size:
-        areas = widths * heights
-        print(f"Box width  (rel):  mean {widths.mean():.4f}, p50 {np.median(widths):.4f}")
-        print(f"Box height (rel):  mean {heights.mean():.4f}, p50 {np.median(heights):.4f}")
-        print(f"Box area   (rel):  p50 {np.median(areas):.6f}  "
-              f"-> at 640px that is ~{np.sqrt(np.median(areas)) * 640:.1f}px on a side")
+    print(f"\nTime range:        {df['timestamp'].min()} .. {df['timestamp'].max()}")
+    span_days = (df["timestamp"].max() - df["timestamp"].min()).days
+    print(f"Span:              {span_days} days")
 
-    dated = df.dropna(subset=["timestamp"]).sort_values("timestamp")
-    if not dated.empty:
-        print(f"\nTime range:        {dated['timestamp'].min()} .. {dated['timestamp'].max()}")
-        gaps = dated["timestamp"].diff().dropna()
-        near_dupes = int((gaps < NEAR_DUPLICATE_WINDOW).sum())
-        print(f"Frames <30 min apart from the previous one: {near_dupes} "
-              f"({near_dupes / len(dated):.1%})")
-        if near_dupes:
-            print("  -> these are near-duplicates. A random train/val split leaks them")
-            print("     across sides and inflates mAP. Use 04_split_by_time.py instead.")
+    gaps = df["timestamp"].diff().dropna()
+    near = int((gaps < NEAR_DUPLICATE_WINDOW).sum())
+    print(f"Frames <45 min apart from the previous one: {near} ({near / n:.1%})")
+    if near:
+        print("  -> near-duplicates. A random split leaks them across sides and")
+        print("     inflates every metric. Use 03_split_by_time.py instead.")
 
-        fig, ax = plt.subplots(figsize=(11, 3.5))
-        ax.plot(dated["timestamp"], dated["n_boxes"], ".", ms=3)
-        ax.set_xlabel("observation time (UTC)")
-        ax.set_ylabel("boxes per frame")
-        ax.set_title("Annotation count over time")
-        fig.tight_layout()
-        fig.savefig(REPORTS / "boxes_over_time.png", dpi=130)
-        print(f"\nSaved {REPORTS / 'boxes_over_time.png'}")
+    missing = [f for f in df["file"] if not (images / f).exists()]
+    if missing:
+        print(f"\nWARNING: {len(missing)} rows in labels.csv have no image file")
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.5))
-    axes[0].hist(df["n_boxes"], bins=range(0, int(df["n_boxes"].max()) + 2), align="left")
-    axes[0].set_xlabel("boxes per image")
-    axes[0].set_ylabel("images")
-    if widths.size:
-        axes[1].scatter(widths, heights, s=4, alpha=0.25)
-        axes[1].set_xlabel("box width (relative)")
-        axes[1].set_ylabel("box height (relative)")
+    fig, axes = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
+    is_flare = (df["label"] == "flare").astype(int)
+    axes[0].plot(df["timestamp"], is_flare, ".", ms=3)
+    axes[0].set_ylabel("flare = 1")
+    axes[0].set_yticks([0, 1])
+    axes[0].set_title("Label over time")
+    daily = df.set_index("timestamp")["label"].eq("flare").resample("1D").mean()
+    axes[1].bar(daily.index, daily.to_numpy(), width=0.9)
+    axes[1].set_ylabel("flare fraction / day")
+    axes[1].set_xlabel("UTC")
     fig.tight_layout()
-    fig.savefig(REPORTS / "box_stats.png", dpi=130)
-    print(f"Saved {REPORTS / 'box_stats.png'}")
-
-    dated.drop(columns=["classes", "widths", "heights"]).to_csv(
-        REPORTS / "images.csv", index=False
-    )
-    print(f"Saved {REPORTS / 'images.csv'}")
+    fig.savefig(REPORTS / "labels_over_time.png", dpi=130)
+    print(f"\nSaved {REPORTS / 'labels_over_time.png'}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--dataset", type=Path, default=ROOT / "data" / "raw",
-        help="directory containing the YOLO-format dataset",
-    )
+    parser.add_argument("--dataset", type=Path, default=ROOT / "data" / "raw")
     args = parser.parse_args()
-    report(collect(args.dataset))
+
+    labels = args.dataset / "labels.csv"
+    if not labels.exists():
+        raise SystemExit(f"{labels} not found — run scripts/01_build_dataset.py first.")
+
+    report(pd.read_csv(labels, parse_dates=["timestamp"]), args.dataset / "images")
 
 
 if __name__ == "__main__":
